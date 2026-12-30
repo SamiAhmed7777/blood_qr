@@ -1,0 +1,4 @@
+Package {
+    name: "blood_qr"
+    version: "0.1.0"
+}
