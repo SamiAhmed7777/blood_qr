@@ -1,9 +1,607 @@
 namespace blood_qr
 
-pub fn greet() -> str {
-    "hello from blood_qr\n"
+// blood_qr: ISO/IEC 18004 QR Code Model 2 encoder (byte mode, EC levels L/M/Q/H, versions 1-40).
+// `QrCode.modules` holds `size * size` entries in row-major order: 1 = dark module, 0 = light module.
+
+@derive(Copy, std.Eq)
+pub enum EcLevel {
+    L,
+    M,
+    Q,
+    H,
 }
 
-test "greets" {
-    assert greet() == "hello from blood_qr\n"
+@derive(Copy)
+pub enum QrError {
+    TooLong,
+    InvalidVersion,
+    InvalidMask,
+}
+
+pub struct QrCode {
+    pub version: u64,
+    pub size: u64,
+    pub level: EcLevel,
+    pub mask: u64,
+    pub modules: Vec<u8>,
+}
+
+priv struct Canvas {
+    base: Vec<u8>,
+    func: Vec<u8>,
+}
+
+priv fn level_index(level: EcLevel) -> u64 {
+    if level == EcLevel.L { return 0u64 }
+    if level == EcLevel.M { return 1u64 }
+    if level == EcLevel.Q { return 2u64 }
+    3u64
+}
+
+priv fn format_level_bits(level: EcLevel) -> u64 {
+    if level == EcLevel.L { return 1u64 }
+    if level == EcLevel.M { return 0u64 }
+    if level == EcLevel.Q { return 3u64 }
+    2u64
+}
+
+priv fn rs_row_packed(version: u64, level: EcLevel) -> u64 {
+    if version < 1u64 || version > 40u64 { return 0u64 }
+    let table = [311431u64, 262282u64, 213133u64, 147601u64, 557194u64, 458896u64, 360598u64, 262300u64, 901263u64, 721050u64, 278802u64, 213270u64, 1310868u64, 524562u64, 393498u64, 147984u64, 1769626u64, 704792u64, 4299407634u64, 3225600278u64, 1114386u64, 442896u64, 311832u64, 246300u64, 1278228u64, 508434u64, 4035150098u64, 3760407066u64, 1589528u64, 10473799958u64, 5104763414u64, 4030956058u64, 1900830u64, 9936896406u64, 4572054036u64, 3498246680u64, 18527355154u64, 11813962266u64, 5373215512u64, 4299408156u64, 1327636u64, 13699416222u64, 6182765084u64, 3506635160u64, 24970199320u64, 9936896790u64, 5650055706u64, 4035150748u64, 1753626u64, 10203251734u64, 5645861912u64, 3229795862u64, 31142494622u64, 11016995352u64, 4574152084u64, 3500344728u64, 23625843350u64, 11285447320u64, 6725960350u64, 3504539032u64, 26578813592u64, 12355060636u64, 5373216664u64, 4322476446u64, 29003268252u64, 12619318556u64, 6205833372u64, 4062413084u64, 32484754078u64, 11820254362u64, 6176475292u64, 4066607388u64, 30611882396u64, 12103385498u64, 5914314906u64, 3791864986u64, 29003268508u64, 11302224282u64, 6721767326u64, 4316186524u64, 31417238044u64, 690330u64, 6186961052u64, 4576250270u64, 30081270044u64, 755868u64, 6744834974u64, 217368u64, 32761594398u64, 12915032604u64, 6740641182u64, 4324575262u64, 31685690142u64, 12378129180u64, 6744835486u64, 4567863070u64, 28732720154u64, 12912935964u64, 6757417886u64, 4322478878u64, 30876140828u64, 12625611164u64, 6186962460u64, 4572057758u64, 33027949598u64, 12355062556u64, 6497354782u64, 4353934878u64, 31698272670u64, 12397003164u64, 6776291870u64, 4360226206u64, 31423529886u64, 12363451036u64, 6520422558u64, 4349741470u64, 31161369246u64, 12906645916u64, 6763710366u64, 4347644830u64, 31146690206u64, 12678037788u64, 6713382174u64, 4353936286u64, 1886366u64, 12665455900u64, 6784681246u64, 4368615838u64, 31142496414u64, 12661262108u64, 6751129246u64, 4391683486u64, 31152981662u64, 12665456412u64, 6725965342u64, 4565769630u64, 32765789726u64, 12940199452u64, 6740644766u64, 4381199134u64, 32780469022u64, 12956975900u64, 6732257054u64, 4429431070u64, 33027950750u64, 12646583964u64, 6732257438u64, 4391685150u64, 33057309214u64, 12684330652u64, 6740645918u64, 4362327326u64, 31685691934u64, 12900357148u64, 6757422494u64, 4435723550u64, 31958337950u64, 12950685980u64, 6782587166u64, 4423141918u64].to_vec()
+    let idx = (version - 1u64) * 4u64 + level_index(level)
+    table[idx]
+}
+
+priv fn alignment_table_packed(version: u64) -> u64 {
+    if version < 2u64 || version > 40u64 { return 0u64 }
+    let table = [0u64, 4614u64, 5638u64, 6662u64, 7686u64, 8710u64, 2496006u64, 2758662u64, 3021318u64, 3283974u64, 3546630u64, 3809286u64, 4071942u64, 1110317574u64, 1177557510u64, 1244797446u64, 1312169478u64, 1379409414u64, 1446649350u64, 1514021382u64, 404938169350u64, 422151592454u64, 439398833670u64, 456612256774u64, 473859497990u64, 491072921094u64, 508320162310u64, 134562570181126u64, 138977863933446u64, 143384500247046u64, 147799793999366u64, 152215087751686u64, 156621724065286u64, 161037017817606u64, 42360224370531846u64, 43488323266811910u64, 44618638467406854u64, 45748953668001798u64, 46877052564281862u64, 48007367764876806u64].to_vec()
+    table[version - 1u64]
+}
+
+priv fn alignment_coords(version: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    if version < 2u64 || version > 40u64 { return out }
+    let count = version / 7u64 + 2u64
+    let packed = alignment_table_packed(version)
+    for k in 0..count {
+        out.push((packed >> (8u64 * k)) & 255u64)
+    }
+    out
+}
+
+priv fn gf_mul(a: u64, b: u64) -> u64 {
+    let res = 0u64
+    let x = a
+    let y = b
+    for _i in 0..8u64 {
+        if (y & 1u64) != 0u64 { res = res ^ x }
+        y = y >> 1u64
+        x = x << 1u64
+        if (x & 256u64) != 0u64 { x = x ^ 285u64 }
+    }
+    res
+}
+
+priv fn push_bits(mut bits: Vec<u8>, val: u64, n: u64) {
+    for k in 0..n {
+        let shift = (n - 1u64) - k
+        let b = ((val >> shift) & 1u64).to_u8()
+        bits.push(b)
+    }
+}
+
+priv fn fits_version(version: u64, level: EcLevel, byte_len: u64) -> bool {
+    if version < 1u64 || version > 40u64 { return false }
+    let p = rs_row_packed(version, level)
+    let g1c = (p >> 7u64) & 127u64
+    let g1d = (p >> 14u64) & 127u64
+    let g2c = (p >> 21u64) & 127u64
+    let g2d = (p >> 28u64) & 127u64
+    let total_data = g1c * g1d + g2c * g2d
+    let count_bits = 8u64
+    if version >= 10u64 { count_bits = 16u64 }
+    let max_count = (1u64 << count_bits) - 1u64
+    let needed = 4u64 + count_bits + 8u64 * byte_len
+    byte_len <= max_count && needed <= total_data * 8u64
+}
+
+// Reed-Solomon parity codewords for data[start .. start + len] (modulo x^8+x^4+x^3+x^2+1).
+priv fn rs_block_remainder(data: Vec<u8>, start: u64, len: u64, degree: u64) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    if degree == 0u64 { return out }
+
+    let gen = Vec.new<u64>()
+    gen.push(1u64)
+    let root = 1u64
+    for _i in 0..degree {
+        let old_len = gen.len()
+        let nxt = Vec.new<u64>()
+        for _z in 0..(old_len + 1u64) { nxt.push(0u64) }
+        for j in 0..old_len {
+            nxt[j] = nxt[j] ^ gen[j]
+            nxt[j + 1u64] = nxt[j + 1u64] ^ gf_mul(gen[j], root)
+        }
+        gen = nxt
+        root = gf_mul(root, 2u64)
+    }
+
+    let reg = Vec.new<u64>()
+    for _z in 0..degree { reg.push(0u64) }
+    for k in 0..len {
+        let factor = data[start + k].to_u64() ^ reg[0]
+        for j in 0..(degree - 1u64) { reg[j] = reg[j + 1u64] }
+        reg[degree - 1u64] = 0u64
+        if factor != 0u64 {
+            for j in 0..degree {
+                reg[j] = reg[j] ^ gf_mul(gen[j + 1u64], factor)
+            }
+        }
+    }
+    for j in 0..degree { out.push(reg[j].to_u8()) }
+    out
+}
+
+priv fn slice_bytes(v: Vec<u8>, start: u64, len: u64) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    for j in 0..len {
+        out.push(v[start + j])
+    }
+    out
+}
+
+priv fn build_codewords(bytes: Vec<u8>, version: u64, level: EcLevel) -> Vec<u8> {
+    let p = rs_row_packed(version, level)
+    let ec = p & 127u64
+    let g1c = (p >> 7u64) & 127u64
+    let g1d = (p >> 14u64) & 127u64
+    let g2c = (p >> 21u64) & 127u64
+    let g2d = (p >> 28u64) & 127u64
+    let total_data = g1c * g1d + g2c * g2d
+    let count_bits = 8u64
+    if version >= 10u64 { count_bits = 16u64 }
+
+    let bits = Vec.new<u8>()
+    push_bits(mut bits, 4u64, 4u64)
+    push_bits(mut bits, bytes.len(), count_bits)
+    for i in 0..bytes.len() {
+        push_bits(mut bits, bytes[i].to_u64(), 8u64)
+    }
+
+    let cap_bits = total_data * 8u64
+    let remaining = 0u64
+    if bits.len() < cap_bits { remaining = cap_bits - bits.len() }
+    let term = 4u64
+    if remaining < 4u64 { term = remaining }
+    push_bits(mut bits, 0u64, term)
+    while bits.len() % 8u64 != 0u64 {
+        bits.push(0u8)
+    }
+
+    let dcw = Vec.new<u8>()
+    let pos = 0u64
+    while pos < bits.len() {
+        let val = 0u64
+        for k in 0..8u64 {
+            val = val * 2u64 + bits[pos + k].to_u64()
+        }
+        dcw.push(val.to_u8())
+        pos = pos + 8u64
+    }
+    let pad_index = 0u64
+    while dcw.len() < total_data {
+        let pad_byte = 236u8
+        if pad_index % 2u64 == 1u64 { pad_byte = 17u8 }
+        dcw.push(pad_byte)
+        pad_index = pad_index + 1u64
+    }
+
+    let d_blocks = Vec.new<Vec<u8>>()
+    let e_blocks = Vec.new<Vec<u8>>()
+    let offset = 0u64
+    for _g in 0..g1c {
+        d_blocks.push(slice_bytes(dcw, offset, g1d))
+        e_blocks.push(rs_block_remainder(dcw, offset, g1d, ec))
+        offset = offset + g1d
+    }
+    for _h in 0..g2c {
+        d_blocks.push(slice_bytes(dcw, offset, g2d))
+        e_blocks.push(rs_block_remainder(dcw, offset, g2d, ec))
+        offset = offset + g2d
+    }
+
+    let inter = Vec.new<u8>()
+    let max_d = g1d
+    if g2d > max_d { max_d = g2d }
+    for i in 0..max_d {
+        for b in 0..d_blocks.len() {
+            let blen = g2d
+            if b < g1c { blen = g1d }
+            if i < blen { inter.push(d_blocks[b][i]) }
+        }
+    }
+    for i in 0..ec {
+        for b in 0..e_blocks.len() {
+            inter.push(e_blocks[b][i])
+        }
+    }
+    inter
+}
+
+priv fn bch_format_bits(data5: u64) -> u64 {
+    let r = data5 << 10u64
+    for i in 0..5u64 {
+        let pos = 14u64 - i
+        if ((r >> pos) & 1u64) == 1u64 {
+            r = r ^ (0x537u64 << (pos - 10u64))
+        }
+    }
+    ((data5 << 10u64) | r) ^ 0x5412u64
+}
+
+priv fn bch_version_bits(ver: u64) -> u64 {
+    let r = ver << 12u64
+    for i in 0..6u64 {
+        let pos = 17u64 - i
+        if ((r >> pos) & 1u64) == 1u64 {
+            r = r ^ (0x1F25u64 << (pos - 12u64))
+        }
+    }
+    (ver << 12u64) | r
+}
+
+priv fn mask_bit(mask: u64, r: u64, c: u64) -> bool {
+    if mask == 0u64 { return (r + c) % 2u64 == 0u64 }
+    if mask == 1u64 { return r % 2u64 == 0u64 }
+    if mask == 2u64 { return c % 3u64 == 0u64 }
+    if mask == 3u64 { return (r + c) % 3u64 == 0u64 }
+    if mask == 4u64 { return (r / 2u64 + c / 3u64) % 2u64 == 0u64 }
+    if mask == 5u64 { return (r * c) % 2u64 + (r * c) % 3u64 == 0u64 }
+    if mask == 6u64 { return ((r * c) % 2u64 + (r * c) % 3u64) % 2u64 == 0u64 }
+    if mask == 7u64 { return ((r * c) % 3u64 + (r + c) % 2u64) % 2u64 == 0u64 }
+    false
+}
+
+// Flat [vert_r, vert_c, horiz_r, horiz_c] per format bit i (0..15), matching BCH LSB-first bit i.
+priv fn format_coords(size: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0..15u64 {
+        let vr = i
+        if i >= 6u64 && i < 8u64 { vr = i + 1u64 }
+        if i >= 8u64 { vr = size - 15u64 + i }
+        let hc = size - i - 1u64
+        if i >= 8u64 && i < 9u64 { hc = 15u64 - i }
+        if i >= 9u64 { hc = 14u64 - i }
+        out.push(vr)
+        out.push(8u64)
+        out.push(8u64)
+        out.push(hc)
+    }
+    out
+}
+
+priv fn put_cell(mut m: Vec<u8>, mut f: Vec<u8>, size: u64, r: u64, c: u64, val: u8) {
+    m[r * size + c] = val
+    f[r * size + c] = 1u8
+}
+
+priv fn make_canvas(codewords: Vec<u8>, version: u64) -> Canvas {
+    let size = 17u64 + 4u64 * version
+    let m = Vec.new<u8>()
+    let f = Vec.new<u8>()
+    for _i in 0..(size * size) {
+        m.push(0u8)
+        f.push(0u8)
+    }
+
+    // 1. Finder patterns and separators at (0,0), (0, size-7), (size-7, 0) — never bottom-right.
+    let anchors = [0u64, 0u64, 0u64, size - 7u64, size - 7u64, 0u64].to_vec()
+    for ai in 0..3u64 {
+        let r0 = anchors[2u64 * ai]
+        let c0 = anchors[2u64 * ai + 1u64]
+        for kr in 0..9u64 {
+            for kc in 0..9u64 {
+                let ok_r = true
+                if kr == 0u64 && r0 == 0u64 { ok_r = false }
+                if kr >= 1u64 && r0 + kr - 1u64 >= size { ok_r = false }
+                let ok_c = true
+                if kc == 0u64 && c0 == 0u64 { ok_c = false }
+                if kc >= 1u64 && c0 + kc - 1u64 >= size { ok_c = false }
+                if ok_r && ok_c {
+                    let rr = if kr == 0u64 { r0 - 1u64 } else { r0 + kr - 1u64 }
+                    let cc = if kc == 0u64 { c0 - 1u64 } else { c0 + kc - 1u64 }
+                    let dark = false
+                    if kr >= 1u64 && kr <= 7u64 && (kc == 1u64 || kc == 7u64) { dark = true }
+                    if kc >= 1u64 && kc <= 7u64 && (kr == 1u64 || kr == 7u64) { dark = true }
+                    if kr >= 3u64 && kr <= 5u64 && kc >= 3u64 && kc <= 5u64 { dark = true }
+                    let val = if dark { 1u8 } else { 0u8 }
+                    put_cell(mut m, mut f, size, rr, cc, val)
+                }
+            }
+        }
+    }
+
+    // 2. Alignment patterns (before timing so timing never blocks or overwrites them).
+    let centers = alignment_coords(version)
+    for ri in 0..centers.len() {
+        for ci in 0..centers.len() {
+            let r0 = centers[ri]
+            let c0 = centers[ci]
+            if f[r0 * size + c0] == 0u8 {
+                for a in 0..5u64 {
+                    for b in 0..5u64 {
+                        let rr = (r0 - 2u64) + a
+                        let cc = (c0 - 2u64) + b
+                        let dark = a == 0u64 || a == 4u64 || b == 0u64 || b == 4u64 || (a == 2u64 && b == 2u64)
+                        let val = 0u8
+                        if dark { val = 1u8 }
+                        put_cell(mut m, mut f, size, rr, cc, val)
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Timing patterns on row 6 and column 6 (unset cells only).
+    for i in 8u64..(size - 8u64) {
+        let v = 0u8
+        if i % 2u64 == 0u64 { v = 1u8 }
+        if f[i * size + 6u64] == 0u8 { put_cell(mut m, mut f, size, i, 6u64, v) }
+        if f[6u64 * size + i] == 0u8 { put_cell(mut m, mut f, size, 6u64, i, v) }
+    }
+
+    // 4. Reserve format info cells and set dark module.
+    let fc = format_coords(size)
+    for i in 0..15u64 {
+        put_cell(mut m, mut f, size, fc[4u64 * i], fc[4u64 * i + 1u64], 0u8)
+        put_cell(mut m, mut f, size, fc[4u64 * i + 2u64], fc[4u64 * i + 3u64], 0u8)
+    }
+    put_cell(mut m, mut f, size, size - 8u64, 8u64, 1u8)
+
+    // 5. Version information (18 BCH(18,6) bits) for version >= 7.
+    if version >= 7u64 {
+        let vb = bch_version_bits(version)
+        for i in 0..18u64 {
+            let bit = ((vb >> i) & 1u64).to_u8()
+            let a = i / 3u64
+            let b = (i % 3u64) + (size - 11u64)
+            put_cell(mut m, mut f, size, a, b, bit)
+            put_cell(mut m, mut f, size, b, a, bit)
+        }
+    }
+
+    // 6. Codeword bits placed in two-column zigzag stripes, right to left, skipping column 6.
+    let total_bits = codewords.len() * 8u64
+    let bit_pos = 0u64
+    for k in 0..(size / 2u64) {
+        let cs = size - 1u64 - 2u64 * k
+        let rc = cs
+        if cs < 8u64 { rc = cs - 1u64 }
+        for j in 0..size {
+            let r = j
+            if k % 2u64 == 0u64 { r = size - 1u64 - j }
+            for ci in 0..2u64 {
+                let c = rc
+                if ci == 1u64 { c = rc - 1u64 }
+                let idx = r * size + c
+                if f[idx] == 0u8 {
+                    if bit_pos < total_bits {
+                        let byte_idx = bit_pos / 8u64
+                        let bit_off = bit_pos % 8u64
+                        let bit_val = (codewords[byte_idx].to_u64() >> (7u64 - bit_off)) & 1u64
+                        m[idx] = bit_val.to_u8()
+                    }
+                    bit_pos = bit_pos + 1u64
+                }
+            }
+        }
+    }
+
+    Canvas { base: m, func: f }
+}
+
+priv fn build_candidate(canvas: Canvas, version: u64, level: EcLevel, mask: u64) -> QrCode {
+    let size = 17u64 + 4u64 * version
+    let m = canvas.base.clone()
+    for r in 0..size {
+        for c in 0..size {
+            let idx = r * size + c
+            if canvas.func[idx] == 0u8 && mask_bit(mask, r, c) {
+                m[idx] = m[idx] ^ 1u8
+            }
+        }
+    }
+
+    let fbits = bch_format_bits((format_level_bits(level) << 3u64) | mask)
+    let fc = format_coords(size)
+    for i in 0..15u64 {
+        let bit = ((fbits >> i) & 1u64).to_u8()
+        m[fc[4u64 * i] * size + fc[4u64 * i + 1u64]] = bit
+        m[fc[4u64 * i + 2u64] * size + fc[4u64 * i + 3u64]] = bit
+    }
+    m[(size - 8u64) * size + 8u64] = 1u8
+
+    QrCode { version: version, size: size, level: level, mask: mask, modules: m }
+}
+
+priv fn penalty_row_cols(code: QrCode) -> u64 {
+    let score = 0u64
+    let size = code.size
+    let s = code.modules
+    // N1: runs of 5 or more identical modules horizontally and vertically.
+    for r in 0..size {
+        let prev = s[r * size]
+        let run = 1u64
+        for c in 1u64..size {
+            let cur = s[r * size + c]
+            if cur == prev {
+                run = run + 1u64
+            } else {
+                if run >= 5u64 { score = score + (run - 2u64) }
+                run = 1u64
+                prev = cur
+            }
+        }
+        if run >= 5u64 { score = score + (run - 2u64) }
+    }
+    for c in 0..size {
+        let prev = s[c]
+        let run = 1u64
+        for r in 1u64..size {
+            let cur = s[r * size + c]
+            if cur == prev {
+                run = run + 1u64
+            } else {
+                if run >= 5u64 { score = score + (run - 2u64) }
+                run = 1u64
+                prev = cur
+            }
+        }
+        if run >= 5u64 { score = score + (run - 2u64) }
+    }
+    score
+}
+
+priv fn penalty_blocks_patterns_ratio(code: QrCode) -> u64 {
+    let score = 0u64
+    let size = code.size
+    let s = code.modules
+
+    // N2: 2x2 blocks of identical modules (3 points each).
+    for r in 0..(size - 1u64) {
+        for c in 0..(size - 1u64) {
+            let a = s[r * size + c]
+            let b = s[r * size + c + 1u64]
+            let d = s[(r + 1u64) * size + c]
+            let e = s[(r + 1u64) * size + c + 1u64]
+            if a == b && a == d && a == e { score = score + 3u64 }
+        }
+    }
+
+    // N3: 11-module finder-like patterns 10111010000 or 00001011101 (40 points each).
+    for r in 0..size {
+        let w = 0u64
+        for c in 0..size {
+            w = ((w << 1u64) | s[r * size + c].to_u64()) & 2047u64
+            if c >= 10u64 && (w == 1488u64 || w == 93u64) { score = score + 40u64 }
+        }
+    }
+    for c in 0..size {
+        let w = 0u64
+        for r in 0..size {
+            w = ((w << 1u64) | s[r * size + c].to_u64()) & 2047u64
+            if r >= 10u64 && (w == 1488u64 || w == 93u64) { score = score + 40u64 }
+        }
+    }
+
+    // N4: dark-module proportion deviation from 50% in 5% steps (10 points each).
+    let dark = 0u64
+    for i in 0..(size * size) {
+        if s[i] == 1u8 { dark = dark + 1u64 }
+    }
+    let total = size * size
+    let x20 = dark * 20u64
+    let y10 = total * 10u64
+    let diff = 0u64
+    if x20 >= y10 { diff = x20 - y10 } else { diff = y10 - x20 }
+    score + (diff / total) * 10u64
+}
+
+priv fn penalty(code: QrCode) -> u64 {
+    penalty_row_cols(code) + penalty_blocks_patterns_ratio(code)
+}
+
+priv fn choose_auto_mask(bytes: Vec<u8>, level: EcLevel, version: u64) -> QrCode {
+    let cw = build_codewords(bytes, version, level)
+    let canvas = make_canvas(cw, version)
+
+    let best = build_candidate(canvas, version, level, 0u64)
+    let best_score = penalty(best)
+    for m in 1u64..8u64 {
+        let cand = build_candidate(canvas, version, level, m)
+        let sc = penalty(cand)
+        if sc < best_score {
+            best_score = sc
+            best = cand
+        }
+    }
+    best
+}
+
+/// Encode `text` (as UTF-8 bytes, byte mode) using the smallest QR Model 2 version (1-40)
+/// that fits for `level`, choosing the mask (0-7) with the lowest ISO penalty (ties pick the lowest mask number).
+/// Fails with `QrError.TooLong` if the text exceeds the byte capacity of version 40 for `level`.
+pub fn encode(text: str, level: EcLevel) -> QrCode fails { QrError } {
+    let bytes = std.text.into_bytes(text.clone()).into_vec()
+    for v in 1u64..41u64 {
+        if fits_version(v, level, bytes.len()) {
+            return choose_auto_mask(bytes, level, v)
+        }
+    }
+    fail QrError.TooLong
+}
+
+/// Encode `text` in byte mode at exact `version` (1-40) and `level`, choosing the mask with lowest ISO penalty.
+/// Fails with `QrError.InvalidVersion` if `version` is outside `1..40`, or `QrError.TooLong` if `text` does not fit.
+pub fn encode_version(text: str, level: EcLevel, version: u64) -> QrCode fails { QrError } {
+    if version < 1u64 || version > 40u64 { fail QrError.InvalidVersion }
+    let bytes = std.text.into_bytes(text.clone()).into_vec()
+    if !fits_version(version, level, bytes.len()) { fail QrError.TooLong }
+    choose_auto_mask(bytes, level, version)
+}
+
+/// Encode `text` in byte mode at exact `version` (1-40), `level` and `mask` (0-7).
+/// Checks `version` first (`QrError.InvalidVersion`), then `mask` (`QrError.InvalidMask`), then capacity (`QrError.TooLong`).
+pub fn encode_masked(text: str, level: EcLevel, version: u64, mask: u64) -> QrCode fails { QrError } {
+    if version < 1u64 || version > 40u64 { fail QrError.InvalidVersion }
+    if mask > 7u64 { fail QrError.InvalidMask }
+    let bytes = std.text.into_bytes(text.clone()).into_vec()
+    if !fits_version(version, level, bytes.len()) { fail QrError.TooLong }
+    let cw = build_codewords(bytes, version, level)
+    let canvas = make_canvas(cw, version)
+    build_candidate(canvas, version, level, mask)
+}
+
+/// Module lookup returning `1u8` when the entry at `(row, col)` is `1u8` and `0u8` otherwise.
+/// Total on every `u64` input: out-of-bounds `row`/`col` (including `size == 0` or extreme `size`)
+/// and indices beyond `modules.len()` return `0u8` without ever overflowing `u64`.
+pub fn module_at(code: QrCode, row: u64, col: u64) -> u8 {
+    if row >= code.size || col >= code.size { return 0u8 }
+    let n = code.modules.len()
+    if n == 0u64 || code.size == 0u64 { return 0u8 }
+    if row > (n - 1u64) / code.size { return 0u8 }
+    let base = row * code.size
+    if col >= n - base { return 0u8 }
+    let idx = base + col
+    let val = code.modules[idx]
+    if val == 1u8 { return 1u8 }
+    0u8
+}
+
+/// Render the symbol as text. Every row has `size + 2*border` tokens (`dark` for `module_at == 1`, `light` otherwise),
+/// surrounded by `border` rows of light tokens, joined by `\n` with a trailing `\n`.
+/// Performs no `border` arithmetic itself (`border` is used only as repeat/loop counts). Non-fallible:
+/// the returned string must fit in available memory.
+pub fn render(code: QrCode, dark: str, light: str, border: u64) -> str {
+    let pad = std.text.repeat(light, border)
+    let rows = Vec.new<str>()
+    let blank_row = std.text.concat(pad, std.text.concat(std.text.repeat(light, code.size), pad))
+    for _r in 0..border {
+        rows.push(blank_row.clone())
+    }
+    for r in 0..code.size {
+        let cells = Vec.new<str>()
+        for c in 0..code.size {
+            if module_at(code, r, c) == 1u8 {
+                cells.push(dark.clone())
+            } else {
+                cells.push(light.clone())
+            }
+        }
+        let middle = std.text.join(cells, "")
+        rows.push(std.text.concat(pad, std.text.concat(middle, pad)))
+    }
+    for _r in 0..border {
+        rows.push(blank_row.clone())
+    }
+    std.text.concat(std.text.join(rows, "\n"), "\n")
 }
